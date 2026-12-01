@@ -1072,3 +1072,66 @@ it('updates a live compaction marker in place and saves its stable identity only
   f.save(id)
   expect(messages.getStoredMessagePartFacts(f.sessionId, id).map((part) => part.partId)).toEqual([initial.partId])
 })
+
+it('keeps one part address when a resumed source repeats a tool call of the same reply', () => {
+  const f = fixture()
+  const id = f.reply()
+  const tool = {
+    type: 'dynamic-tool' as const,
+    toolName: 'read',
+    toolCallId: 'call-1',
+    state: 'input-available' as const,
+    input: {}
+  }
+  f.projection.accept(f.update([{ id: 'native-a', role: 'assistant', parts: [tool] }]), id)
+  f.save(id)
+  const resumed = f.reopen()
+  resumed.accept(
+    f.update([{ id: 'native-b', role: 'assistant', parts: [{ ...tool, state: 'output-available', output: 'done' }] }], {
+      live: ['native-b']
+    }),
+    id
+  )
+  const entries = resumed.replyEntries(id)!
+  expect(entries).toHaveLength(1)
+  expect(entries[0].payload).toMatchObject({ toolCallId: 'call-1', state: 'output-available', output: 'done' })
+  expect(resumed.checkpoint().root.sources).toEqual({
+    'native-a': { messageId: id, partIds: [] },
+    'native-b': { messageId: id, partIds: [entries[0].partId] }
+  })
+  saveProjection(f.sessionId, id, resumed)
+  expect(messages.getStoredMessagePartFacts(f.sessionId, id).map((part) => part.partId)).toEqual([entries[0].partId])
+})
+
+it('restores a saved checkpoint that references one part twice without duplicating it', () => {
+  const f = fixture()
+  const id = f.reply()
+  f.projection.accept(
+    f.update([
+      {
+        id: 'native',
+        role: 'assistant',
+        parts: [{ type: 'dynamic-tool', toolName: 'read', toolCallId: 'call-1', state: 'input-available', input: {} }]
+      }
+    ]),
+    id
+  )
+  f.save(id)
+  const [part] = messages.getStoredMessagePartFacts(f.sessionId, id)
+  contexts.saveRootProjectionTx(dbh.db, f.sessionId, {
+    contextId: f.context.id,
+    root: {
+      version: 3,
+      removed: [],
+      sources: {
+        native: { messageId: id, partIds: [part.partId] },
+        'native-replay': { messageId: id, partIds: [part.partId] }
+      }
+    }
+  })
+
+  const reopened = f.reopen()
+  expect(reopened.replyEntries(id)?.map(({ partId }) => partId)).toEqual([part.partId])
+  saveProjection(f.sessionId, id, reopened)
+  expect(messages.getStoredMessagePartFacts(f.sessionId, id).map(({ partId }) => partId)).toEqual([part.partId])
+})

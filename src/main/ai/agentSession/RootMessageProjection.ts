@@ -464,7 +464,10 @@ export class RootMessageProjection {
     )
     const parts = [...entries, ...extras]
     parts.push(...this.pendingParts(messageId, parts))
-    return orderAgentTimelineParts(parts, () => messages.getStoredMessagePartFacts(this.sessionId, messageId))
+    const ordered = orderAgentTimelineParts(parts, () => messages.getStoredMessagePartFacts(this.sessionId, messageId))
+    // A reply can gather one tool call from several sources (a resumed stream keeps its preview
+    // source beside the canonical message); a part ID addresses the reply, so collapse repeats.
+    return [...new Map(ordered.map((entry) => [entry.partId, entry])).values()]
   }
 
   private sourcePartReader(messageId: string): (slot: SourcePart) => Part | undefined {
@@ -817,12 +820,22 @@ export class RootMessageProjection {
 
   checkpoint(uncommitted: ReadonlySet<string> = new Set()): RootProjectionCheckpoint {
     this.syncRemoved()
+    // A part row may be referenced by more than one source; persist only its last reference so a
+    // restored reply does not materialize the same ID twice.
+    const owner = new Map<string, string>()
+    for (const [id, source] of this.sources) {
+      if (!('entries' in source) || uncommitted.has(source.messageId)) continue
+      for (const { partId } of source.entries) owner.set(partId, id)
+    }
     const sources: RootProjectionCheckpoint['root']['sources'] = {}
     for (const [id, source] of this.sources) {
       if (uncommitted.has(source.messageId)) continue
       sources[id] =
         'entries' in source
-          ? { messageId: source.messageId, partIds: source.entries.map((part) => part.partId) }
+          ? {
+              messageId: source.messageId,
+              partIds: [...new Set(source.entries.flatMap(({ partId }) => (owner.get(partId) === id ? [partId] : [])))]
+            }
           : source
     }
     return { contextId: this.contextId, root: { version: 3, sources, removed: [...this.removed] } }

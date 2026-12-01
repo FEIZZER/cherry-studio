@@ -151,7 +151,17 @@ export function writeAgentSessionMessagePartsTx(
     ids = stored
   } else ids = order
   const seqById = new Map(ids.map((id, seq) => [id, seq]))
-  if (seqById.size !== ids.length) throw new Error('Agent session message part IDs must be unique')
+  if (seqById.size !== ids.length) {
+    const seen = new Set<string>()
+    const duplicated = new Set<string>()
+    for (const id of ids) {
+      if (seen.has(id)) duplicated.add(id)
+      seen.add(id)
+    }
+    throw new Error(
+      `Agent session message part IDs must be unique (message ${messageId} in session ${sessionId}; duplicated: ${[...duplicated].join(', ')})`
+    )
+  }
   let textChanged = [...parts.values()].some((part) => part.type === 'text')
   const removed = existing.filter((row) => !seqById.has(row.id))
   const moved = existing.filter((row) => seqById.has(row.id) && seqById.get(row.id) !== row.seq)
